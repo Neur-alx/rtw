@@ -1,0 +1,224 @@
+name: Build rtw88 (rtw-s9082c)
+
+on:
+  push:
+    branches: [ ci-build-rtw88 ]
+
+jobs:
+  checkpatch-and-size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+      - name: Install checkpatch, spdxcheck, and codespell dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y codespell perl git python3-ply python3-git
+      - name: Export patches, check sizes, run checkpatch and get_maintainer
+        run: |
+          set -euo pipefail
+          BASE="${GITHUB_SHA}~9"
+          TIP="${GITHUB_SHA}~1"
+          echo "Checking patch range: ${BASE}..${TIP}"
+          git log --oneline "${BASE}..${TIP}"
+          git diff --check "${BASE}..${TIP}"
+
+          mkdir -p /tmp/patches
+          git format-patch "${BASE}..${TIP}" -o /tmp/patches
+
+          fail=0
+          for p in /tmp/patches/*.patch; do
+            size=$(stat -c%s "$p")
+            echo "=== $(basename "$p"): ${size} bytes ==="
+            if [ "$size" -gt 102400 ]; then
+              echo "::error file=$p::Patch exceeds 100 KB (${size} bytes)"
+              fail=1
+            elif [ "$size" -gt 81920 ]; then
+              echo "::warning file=$p::Patch exceeds 80 KB (${size} bytes)"
+            fi
+
+            # MAINTAINERS already covers F: drivers/net/wireless/realtek/rtw88/
+            if ! ./scripts/checkpatch.pl --strict --codespell --ignore FILE_PATH_CHANGES "$p"; then
+              echo "::error::checkpatch failed on $(basename "$p")"
+              fail=1
+            fi
+          done
+
+          echo "=== get_maintainer.pl output ==="
+          ./scripts/get_maintainer.pl /tmp/patches/*.patch
+
+          exit "$fail"
+
+  build-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+      - name: Install build dependencies and upstream sparse
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git
+          git clone --depth=1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git /tmp/sparse
+          make -C /tmp/sparse -j"$(nproc)" sparse
+          sudo install -m 0755 /tmp/sparse/sparse /usr/local/bin/sparse
+          sparse --version
+      - name: Verify bisectability across every patch (x86_64 + sparse)
+        run: |
+          set -euo pipefail
+          BASE="${GITHUB_SHA}~9"
+          TIP="${GITHUB_SHA}~1"
+          for sha in $(git rev-list --reverse "${BASE}..${TIP}"); do
+            echo "=== Building commit $(git log -1 --oneline "$sha") ==="
+            git checkout --force "$sha"
+            make defconfig
+            ./scripts/config --module CFG80211 --module MAC80211 --enable MMC \
+              --module RTW88 --module RTW88_CORE --module RTW88_SDIO \
+              --module RTW88_8723X --module RTW88_8723BS --module RTW88_8703B \
+              --module RTW88_S9082CS
+            make olddefconfig
+            make -j"$(nproc)" modules_prepare
+            extra_cfg=""
+            if grep -q "CONFIG_RTW88_S9082C" drivers/net/wireless/realtek/rtw88/Makefile && \
+               ! grep -q "CONFIG_RTW88_S9082CS" drivers/net/wireless/realtek/rtw88/Makefile; then
+              extra_cfg="CONFIG_RTW88_S9082C=m"
+            fi
+            make -j"$(nproc)" M=drivers/net/wireless/realtek/rtw88 \
+              W=1 C=1 CF=-D__CHECK_ENDIAN__ KCFLAGS="-Werror" KBUILD_MODPOST_WARN=1 \
+              $extra_cfg 2>&1 | tee /tmp/build.log
+            if grep -q "sparse is not available or not up to date" /tmp/build.log; then
+              echo "::error::sparse was skipped by kbuild at commit $sha"
+              exit 1
+            fi
+            if grep -E "drivers/net/wireless/realtek/rtw88/.*(warning|error):" /tmp/build.log; then
+              echo "::error::Compiler or sparse warning detected at commit $sha"
+              exit 1
+            fi
+          done
+      - name: Test config matrix on final patch (x86_64 + sparse)
+        run: |
+          set -euo pipefail
+          git checkout --force "${GITHUB_SHA}~1"
+
+          run_matrix_mod() {
+            local name="$1"
+            shift
+            echo "=== Matrix build: ${name} ==="
+            make mrproper
+            make defconfig
+            "$@"
+            make olddefconfig
+            make -j"$(nproc)" modules_prepare
+            make -j"$(nproc)" M=drivers/net/wireless/realtek/rtw88 \
+              W=1 C=1 CF=-D__CHECK_ENDIAN__ KCFLAGS="-Werror" KBUILD_MODPOST_WARN=1 \
+              2>&1 | tee "/tmp/build-${name}.log"
+            if grep -q "sparse is not available or not up to date" "/tmp/build-${name}.log"; then
+              echo "::error::sparse was skipped in matrix ${name}"
+              exit 1
+            fi
+            if grep -E "drivers/net/wireless/realtek/rtw88/.*(warning|error):" "/tmp/build-${name}.log"; then
+              echo "::error::Compiler or sparse warning in matrix ${name}"
+              exit 1
+            fi
+          }
+
+          echo "=== Matrix build: builtin ==="
+          make mrproper
+          make defconfig
+          ./scripts/config --enable NET --enable WIRELESS --enable RFKILL \
+            --enable CFG80211 --enable MAC80211 --enable MMC \
+            --enable RTW88 --enable RTW88_CORE --enable RTW88_SDIO \
+            --enable RTW88_8723X --enable RTW88_S9082CS
+          make olddefconfig
+          grep -q "^CONFIG_RTW88_S9082CS=y" .config
+          make -j"$(nproc)" modules_prepare
+          make -j"$(nproc)" drivers/net/wireless/realtek/rtw88/ \
+            W=1 C=1 CF=-D__CHECK_ENDIAN__ KCFLAGS="-Werror" \
+            2>&1 | tee /tmp/build-builtin.log
+          grep -q "drivers/net/wireless/realtek/rtw88/rtws9082cs.o" /tmp/build-builtin.log
+          if grep -q "sparse is not available or not up to date" /tmp/build-builtin.log; then
+            echo "::error::sparse was skipped in matrix builtin"
+            exit 1
+          fi
+          if grep -E "drivers/net/wireless/realtek/rtw88/.*(warning|error):" /tmp/build-builtin.log; then
+            echo "::error::Compiler or sparse warning in matrix builtin"
+            exit 1
+          fi
+
+          cfg_no_debugfs() {
+            ./scripts/config --module CFG80211 --module MAC80211 --enable MMC \
+              --module RTW88 --module RTW88_CORE --module RTW88_SDIO \
+              --module RTW88_8723X --module RTW88_S9082CS \
+              --disable RTW88_DEBUGFS
+          }
+
+          cfg_no_pm() {
+            ./scripts/config --module CFG80211 --module MAC80211 --enable MMC \
+              --module RTW88 --module RTW88_CORE --module RTW88_SDIO \
+              --module RTW88_8723X --module RTW88_S9082CS \
+              --disable ACPI --disable SUSPEND --disable HIBERNATION --disable PM
+          }
+
+          cfg_no_s9082c() {
+            ./scripts/config --module CFG80211 --module MAC80211 --enable MMC \
+              --module RTW88 --module RTW88_CORE --module RTW88_SDIO \
+              --module RTW88_8723X --module RTW88_8723BS \
+              --disable RTW88_S9082CS --disable RTW88_S9082C
+          }
+
+          run_matrix_mod no-debugfs cfg_no_debugfs
+          grep -q "^# CONFIG_RTW88_DEBUGFS is not set" .config
+
+          run_matrix_mod no-pm cfg_no_pm
+          grep -q "^# CONFIG_PM is not set" .config
+
+          run_matrix_mod no-s9082c cfg_no_s9082c
+          grep -q "^# CONFIG_RTW88_S9082CS is not set" .config
+          grep -q "^CONFIG_RTW88_8723BS=m" .config
+          grep -q "rtw88_8723bs.ko" /tmp/build-no-s9082c.log
+
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+      - name: Install arm64 cross-compile deps and upstream sparse
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves gcc-aarch64-linux-gnu git kmod
+          git clone --depth=1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git /tmp/sparse
+          make -C /tmp/sparse -j"$(nproc)" sparse
+          sudo install -m 0755 /tmp/sparse/sparse /usr/local/bin/sparse
+          sparse --version
+      - name: Cross-compile rtw88 for arm64 (W=1 C=1 sparse) and inspect modinfo
+        run: |
+          set -euo pipefail
+          git checkout --force "${GITHUB_SHA}~1"
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- defconfig
+          ./scripts/config --module CFG80211 --module MAC80211 --enable MMC \
+            --module RTW88 --module RTW88_CORE --module RTW88_SDIO \
+            --module RTW88_8723X --module RTW88_8723BS --module RTW88_8703B \
+            --module RTW88_S9082CS
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" modules_prepare
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+            M=drivers/net/wireless/realtek/rtw88 \
+            W=1 C=1 CF=-D__CHECK_ENDIAN__ KCFLAGS="-Werror" KBUILD_MODPOST_WARN=1 \
+            2>&1 | tee /tmp/build-arm64.log
+          if grep -q "sparse is not available or not up to date" /tmp/build-arm64.log; then
+            echo "::error::sparse was skipped in arm64 build"
+            exit 1
+          fi
+          if grep -E "drivers/net/wireless/realtek/rtw88/.*(warning|error):" /tmp/build-arm64.log; then
+            echo "::error::Compiler or sparse warning in arm64 build"
+            exit 1
+          fi
+          echo "=== modinfo drivers/net/wireless/realtek/rtw88/rtw88_s9082cs.ko ==="
+          /sbin/modinfo drivers/net/wireless/realtek/rtw88/rtw88_s9082cs.ko | tee /tmp/modinfo.txt
+          grep -qE '^alias:[[:space:]]+sdio:c\*v02E7d9082\*$' /tmp/modinfo.txt
+          if grep -iE '(024c|8179|8189)' /tmp/modinfo.txt; then
+            echo "::error::Unexpected Realtek 8189ES/024c/8179 reference in modinfo"
+            exit 1
+          fi
