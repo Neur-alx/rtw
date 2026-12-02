@@ -1110,6 +1110,9 @@ struct rtw_table {
 static inline void rtw_load_table(struct rtw_dev *rtwdev,
 				  const struct rtw_table *tbl)
 {
+	if (!tbl)
+		return;
+
 	(*tbl->parse)(rtwdev, tbl);
 }
 
