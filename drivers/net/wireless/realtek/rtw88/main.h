@@ -51,6 +51,7 @@ extern const struct ieee80211_ops rtw_ops;
 
 struct rtw_dev;
 struct rtw_debugfs;
+struct rtw_fw_state;
 
 enum rtw_hci_type {
 	RTW_HCI_TYPE_PCIE,
@@ -870,7 +871,11 @@ struct rtw_chip_ops {
 	int (*mac_postinit)(struct rtw_dev *rtwdev);
 	int (*dump_fw_crash)(struct rtw_dev *rtwdev);
 	void (*shutdown)(struct rtw_dev *rtwdev);
+	int (*dump_physical_efuse)(struct rtw_dev *rtwdev, u8 *map);
 	int (*read_efuse)(struct rtw_dev *rtwdev, u8 *log_map, u8 *phy_map);
+	int (*download_fw)(struct rtw_dev *rtwdev, struct rtw_fw_state *fw);
+	int (*init_trx_cfg)(struct rtw_dev *rtwdev);
+	void (*send_h2c_cmd)(struct rtw_dev *rtwdev, u8 *h2c);
 	void (*phy_set_param)(struct rtw_dev *rtwdev);
 	void (*set_channel)(struct rtw_dev *rtwdev, u8 channel,
 			    u8 bandwidth, u8 primary_chan_idx);
@@ -1255,6 +1260,7 @@ struct rtw_chip_info {
 	bool ht_supported;
 	bool vht_supported;
 	bool mac_reg_bitrev;
+	bool fw_no_hdr;
 	u8 lps_deep_mode_supported;
 
 	/* init values */

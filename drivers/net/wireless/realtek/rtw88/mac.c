@@ -981,6 +981,9 @@ out:
 static
 int _rtw_download_firmware(struct rtw_dev *rtwdev, struct rtw_fw_state *fw)
 {
+	if (rtwdev->chip->ops->download_fw)
+		return rtwdev->chip->ops->download_fw(rtwdev, fw);
+
 	if (rtw_chip_wcpu_8051(rtwdev))
 		return __rtw_download_firmware_legacy(rtwdev, fw);
 
@@ -1354,6 +1357,9 @@ static int init_h2c(struct rtw_dev *rtwdev)
 static int rtw_init_trx_cfg(struct rtw_dev *rtwdev)
 {
 	int ret;
+
+	if (rtwdev->chip->ops->init_trx_cfg)
+		return rtwdev->chip->ops->init_trx_cfg(rtwdev);
 
 	ret = txdma_queue_mapping(rtwdev);
 	if (ret)
