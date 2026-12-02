@@ -736,8 +736,9 @@ EXPORT_SYMBOL(rtw_set_rx_freq_band);
 
 void rtw_set_dtim_period(struct rtw_dev *rtwdev, u8 dtim_period)
 {
-	rtw_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_TIMIE);
-	rtw_write8(rtwdev, REG_DTIM_COUNTER_ROOT, dtim_period ? dtim_period - 1 : 0);
+	rtw_mac_write32_set(rtwdev, REG_TCR, BIT_TCR_UPDATE_TIMIE);
+	rtw_mac_write8(rtwdev, REG_DTIM_COUNTER_ROOT,
+		       dtim_period ? dtim_period - 1 : 0);
 }
 
 void rtw_update_channel(struct rtw_dev *rtwdev, u8 center_channel,
@@ -945,23 +946,28 @@ void rtw_vif_port_config(struct rtw_dev *rtwdev,
 		rtw_vif_write_addr(rtwdev, addr, rtwvif->mac_addr);
 	}
 	if (config & PORT_SET_BSSID) {
+		int i;
+
 		addr = rtwvif->conf->bssid.addr;
-		rtw_vif_write_addr(rtwdev, addr, rtwvif->bssid);
+		for (i = 0; i < 4; i++)
+			rtw_write8(rtwdev, addr + i, rtwvif->bssid[i]);
+		for (; i < ETH_ALEN; i++)
+			rtw_mac_write8(rtwdev, addr + i, rtwvif->bssid[i]);
 	}
 	if (config & PORT_SET_NET_TYPE) {
 		addr = rtwvif->conf->net_type.addr;
 		mask = rtwvif->conf->net_type.mask;
-		rtw_write32_mask(rtwdev, addr, mask, rtwvif->net_type);
+		rtw_mac_write32_mask(rtwdev, addr, mask, rtwvif->net_type);
 	}
 	if (config & PORT_SET_AID) {
 		addr = rtwvif->conf->aid.addr;
 		mask = rtwvif->conf->aid.mask;
-		rtw_write32_mask(rtwdev, addr, mask, rtwvif->aid);
+		rtw_mac_write32_mask(rtwdev, addr, mask, rtwvif->aid);
 	}
 	if (config & PORT_SET_BCN_CTRL) {
 		addr = rtwvif->conf->bcn_ctrl.addr;
 		mask = rtwvif->conf->bcn_ctrl.mask;
-		rtw_write8_mask(rtwdev, addr, mask, rtwvif->bcn_ctrl);
+		rtw_mac_write8_mask(rtwdev, addr, mask, rtwvif->bcn_ctrl);
 	}
 }
 
@@ -1530,7 +1536,7 @@ int rtw_core_start(struct rtw_dev *rtwdev)
 	rtwdev->lps_conf.wow_deep_mode = rtw_update_lps_deep_mode(rtwdev, &rtwdev->wow_fw);
 
 	/* rcr reset after powered on */
-	rtw_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
+	rtw_mac_write32(rtwdev, REG_RCR, rtwdev->hal.rcr);
 
 	ieee80211_queue_delayed_work(rtwdev->hw, &rtwdev->watch_dog_work,
 				     RTW_WATCH_DOG_DELAY_TIME);
@@ -2477,11 +2483,11 @@ void rtw_core_enable_beacon(struct rtw_dev *rtwdev, bool enable)
 		return;
 
 	if (enable) {
-		rtw_write32_set(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
-		rtw_write8_clr(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
+		rtw_mac_write32_set(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
+		rtw_mac_write8_clr(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
 	} else {
-		rtw_write32_clr(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
-		rtw_write8_set(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
+		rtw_mac_write32_clr(rtwdev, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
+		rtw_mac_write8_set(rtwdev, REG_TXPAUSE, BIT_HIGH_QUEUE);
 	}
 }
 
